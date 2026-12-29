@@ -1,0 +1,61 @@
+# Reference production-equivalent topology for OrderMesh.
+# NOTE: The executable Go binaries use pure stdlib HTTP/JSON + atomic JSON snapshots
+# (zero external DB/Redis drivers required for offline benchmark execution).
+# Start optional PostgreSQL 16 / Redis 7 reference containers with:
+#   docker compose --profile infra up
+services:
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["infra"]
+    environment:
+      POSTGRES_DB: ordermesh
+      POSTGRES_USER: ordermesh
+      POSTGRES_PASSWORD: change_me_local_only
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["infra"]
+    ports:
+      - "6379:6379"
+
+  inventory-svc:
+    build: ..
+    command: ["/app/inventory-svc", "-addr", ":8081", "-data", "/data/inventory.json"]
+    ports:
+      - "8081:8081"
+    volumes:
+      - ordermesh_data:/data
+
+  order-svc:
+    build: ..
+    command: ["/app/order-svc", "-addr", ":8082", "-inventory", "http://inventory-svc:8081", "-data", "/data/orders.json"]
+    ports:
+      - "8082:8082"
+    volumes:
+      - ordermesh_data:/data
+    depends_on:
+      - inventory-svc
+
+  outbox-relay:
+    build: ..
+    command: ["/app/outbox-relay", "-addr", ":8083", "-order", "http://order-svc:8082", "-sink", "${NOTIFICATION_SINK_URL:-http://host.docker.internal:8084/events}"]
+    ports:
+      - "8083:8083"
+    depends_on:
+      - order-svc
+
+  gateway:
+    build: ..
+    command: ["/app/gateway", "-addr", ":8080", "-inventory", "http://inventory-svc:8081", "-order", "http://order-svc:8082", "-relay", "http://outbox-relay:8083"]
+    ports:
+      - "8080:8080"
+    depends_on:
+      - order-svc
+      - inventory-svc
+
+volumes:
+  ordermesh_data:

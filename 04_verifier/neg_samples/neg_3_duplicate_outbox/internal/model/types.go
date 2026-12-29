@@ -71,10 +71,10 @@ type Order struct {
 }
 
 type CreateOrderRequest struct {
-	CustomerID     string     `json:"customer_id"`
-	IdempotencyKey string     `json:"idempotency_key"`
-	Items          []LineItem `json:"items"`
-	SimulatePostReserveFail bool `json:"simulate_post_reserve_fail,omitempty"`
+	CustomerID              string     `json:"customer_id"`
+	IdempotencyKey          string     `json:"idempotency_key"`
+	Items                   []LineItem `json:"items"`
+	SimulatePostReserveFail bool       `json:"simulate_post_reserve_fail,omitempty"`
 }
 
 type OutboxStatus string

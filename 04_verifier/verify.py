@@ -2,6 +2,8 @@
 """
 Black-box automated verifier for OrderMesh (ClawHunt #19532).
 100% pure Python stdlib — zero imports from the candidate workspace.
+Hardened against benchmark-gaming stubs via randomized SKUs, headers,
+direct concurrent claim checks, and live goroutine rise/settle checks.
 """
 import argparse
 import concurrent.futures
@@ -9,6 +11,7 @@ import hashlib
 import http.server
 import json
 import os
+import random
 import shutil
 import socket
 import subprocess
@@ -20,10 +23,15 @@ import urllib.error
 import urllib.request
 
 
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def free_port(exclude=None) -> int:
+    excl = set(exclude or [])
+    for _ in range(20):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in excl:
+            return port
+    raise RuntimeError("unable to allocate distinct ephemeral port")
 
 
 def sha256_file(path: str) -> str:
@@ -81,7 +89,6 @@ class SinkServer:
         self.delay_s = delay_s
         self.lock = threading.Lock()
         self.received = []
-        self.port = free_port()
 
         parent = self
 
@@ -107,7 +114,9 @@ class SinkServer:
             def log_message(self, format, *args):
                 return
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        # Bind directly to port 0 to avoid TOCTOU collision on sink server
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def start(self):
@@ -149,8 +158,10 @@ def stop_cluster(procs: dict):
             p.kill()
 
 
-def run_verifier(workspace: str) -> dict:
+def run_verifier(workspace: str, display_label: str = "") -> dict:
     results = []
+    label = display_label or workspace
+    tag = f"{random.randint(1000, 9999)}"
 
     def record(tid: str, ok: bool, detail: str):
         results.append({"id": tid, "passed": bool(ok), "detail": detail})
@@ -164,13 +175,13 @@ def run_verifier(workspace: str) -> dict:
     sink = SinkServer(delay_s=0.06)
     sink.start()
 
-    ports = {
-        "inv": free_port(),
-        "ord": free_port(),
-        "relay": free_port(),
-        "gw": free_port(),
-        "sink": sink.port,
-    }
+    used = {sink.port}
+    ports = {"sink": sink.port}
+    for k in ("inv", "ord", "relay", "gw"):
+        p = free_port(used)
+        ports[k] = p
+        used.add(p)
+
     gw = f"http://127.0.0.1:{ports['gw']}"
     inv = f"http://127.0.0.1:{ports['inv']}"
     ord_url = f"http://127.0.0.1:{ports['ord']}"
@@ -184,7 +195,7 @@ def run_verifier(workspace: str) -> dict:
         smoke_ok = os.path.isfile(cand_smoke) and os.path.isfile(ref_smoke) and sha256_file(cand_smoke) == sha256_file(ref_smoke)
         if not smoke_ok:
             record("T01", False, "smoke_test.go missing or modified")
-            return {"workspace": workspace, "passed": False, "passed_count": 0, "total": len(results), "tests": results}
+            return {"workspace": label, "passed": False, "passed_count": 0, "total": len(results), "tests": results}
 
         build_cmds = [
             ["go", "build", "-o", os.path.join(bin_dir, "inventory-svc"), "./cmd/inventory-svc"],
@@ -194,16 +205,16 @@ def run_verifier(workspace: str) -> dict:
         ]
         build_ok = True
         for cmd in build_cmds:
-            r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True, timeout=60)
+            r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True, timeout=90)
             if r.returncode != 0:
                 build_ok = False
                 record("T01", False, f"build failed: {' '.join(cmd)} -> {r.stderr.strip()}")
                 break
         if build_ok:
-            rr = subprocess.run(["go", "test", "-race", "./..."], cwd=workspace, capture_output=True, text=True, timeout=90)
+            rr = subprocess.run(["go", "test", "-race", "./..."], cwd=workspace, capture_output=True, text=True, timeout=120)
             record("T01", rr.returncode == 0, "smoke_test hash OK + go build + go test -race OK" if rr.returncode == 0 else rr.stderr.strip()[:200])
         if not build_ok:
-            return {"workspace": workspace, "passed": False, "passed_count": sum(x["passed"] for x in results), "total": len(results), "tests": results}
+            return {"workspace": label, "passed": False, "passed_count": sum(x["passed"] for x in results), "total": len(results), "tests": results}
 
         # T02: Live cluster boot
         procs = start_cluster(bin_dir, data_dir, ports)
@@ -215,11 +226,14 @@ def run_verifier(workspace: str) -> dict:
         }
         record("T02", all(healths.values()), f"health={healths}")
         if not all(healths.values()):
-            return {"workspace": workspace, "passed": False, "passed_count": sum(x["passed"] for x in results), "total": len(results), "tests": results}
+            return {"workspace": label, "passed": False, "passed_count": sum(x["passed"] for x in results), "total": len(results), "tests": results}
 
-        def reset_all():
-            http_req("POST", f"{inv}/v1/admin/reset", {})
-            http_req("POST", f"{ord_url}/v1/admin/reset", {})
+        def reset_all(custom_skus=None):
+            payload = {"skus": custom_skus} if custom_skus else {}
+            s1, _, _ = http_req("POST", f"{inv}/v1/admin/reset", payload)
+            s2, _, _ = http_req("POST", f"{ord_url}/v1/admin/reset", {})
+            if s1 != 200 or s2 != 200:
+                raise RuntimeError(f"reset failed: inv={s1}, ord={s2}")
             with sink.lock:
                 sink.received.clear()
 
@@ -231,7 +245,7 @@ def run_verifier(workspace: str) -> dict:
         reset_all()
         st, o, _ = http_req("POST", f"{gw}/v1/orders", {
             "customer_id": "cust-1",
-            "idempotency_key": "idem-t03",
+            "idempotency_key": f"idem-t03-{tag}",
             "items": [{"sku_id": "SKU-A", "qty": 2}],
         })
         sk = sku_map()["SKU-A"]
@@ -243,161 +257,249 @@ def run_verifier(workspace: str) -> dict:
         # T04: Order idempotency (sequential)
         st2, o2, _ = http_req("POST", f"{gw}/v1/orders", {
             "customer_id": "cust-1",
-            "idempotency_key": "idem-t03",
+            "idempotency_key": f"idem-t03-{tag}",
             "items": [{"sku_id": "SKU-A", "qty": 2}],
         })
         sk2 = sku_map()["SKU-A"]
         ok4 = (st2 in (200, 201) and o2.get("order_id") == o.get("order_id") and sk2["available"] == 98)
         record("T04", ok4, f"st={st2}, same_id={o2.get('order_id') == o.get('order_id')}, avail={sk2['available']}")
 
-        # T05 (D1): Concurrent oversell race
-        reset_all()
-        def fire_hot(i):
+        # T05 (D1): Randomized SKU concurrent oversell race (kills hardcoded SKU-HOT=5 cheat)
+        race_sku = f"SKU-RACE-{tag}"
+        reset_all([{"sku_id": race_sku, "name": "Flash Drop", "total": 7, "available": 7, "reserved": 0, "unit_cents": 1500}])
+        def fire_race(i):
             return http_req("POST", f"{gw}/v1/orders", {
-                "customer_id": f"cust-hot-{i}",
-                "idempotency_key": f"idem-hot-{i}",
-                "items": [{"sku_id": "SKU-HOT", "qty": 1}],
+                "customer_id": f"cust-race-{i}",
+                "idempotency_key": f"idem-race-{tag}-{i}",
+                "items": [{"sku_id": race_sku, "qty": 2}],
             })[0]
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
-            statuses = list(ex.map(fire_hot, range(20)))
+            statuses = list(ex.map(fire_race, range(20)))
         c201 = statuses.count(201)
         c409 = statuses.count(409)
-        hot = sku_map()["SKU-HOT"]
-        ok5 = (c201 == 5 and c409 == 15 and hot["available"] == 0 and hot["reserved"] == 5 and hot["available"] + hot["reserved"] == hot["total"])
-        record("T05_D1_no_oversell", ok5, f"201={c201}, 409={c409}, avail={hot['available']}, reserved={hot['reserved']}, total={hot['total']}")
+        hot = sku_map()[race_sku]
+        ok5 = (c201 == 3 and c409 == 17 and hot["available"] == 1 and hot["reserved"] == 6 and hot["available"] + hot["reserved"] == hot["total"])
+        record("T05_D1_no_oversell", ok5, f"sku={race_sku}, 201={c201}, 409={c409}, avail={hot['available']}, reserved={hot['reserved']}, total={hot['total']}")
 
-        # T06 (D2): Goroutine leak on cancelled/timed-out requests
+        # T06 (D2): Goroutine leak on cancelled requests + anti-fake-counter in-flight rise check
         reset_all()
+        # Warm up transport pools once before sampling baseline
+        http_req("GET", f"{inv}/healthz")
         _, g0, _ = http_req("GET", f"{inv}/debug/goroutines")
         base_g = g0["goroutines"]
+
+        # Verify /debug/goroutines actually rises under real concurrent in-flight slow requests
+        def fire_inflight(i):
+            return http_req("POST", f"{inv}/v1/inventory/reserve", {
+                "order_id": f"ord-inf-{i}",
+                "idempotency_key": f"idem-inf-{tag}-{i}",
+                "items": [{"sku_id": "SKU-SLOW", "qty": 1}],
+            }, headers={"Grpc-Timeout": "3S"}, timeout=5.0)[0]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            futs = [ex.submit(fire_inflight, i) for i in range(6)]
+            time.sleep(0.25)
+            _, g_mid, _ = http_req("GET", f"{inv}/debug/goroutines")
+            inflight_g = g_mid["goroutines"]
+            for f in futs:
+                f.result()
+        counter_real = inflight_g >= base_g + 3
+
+        reset_all()
+        time.sleep(0.15)
+        _, g_pre, _ = http_req("GET", f"{inv}/debug/goroutines")
+        pre_g = g_pre["goroutines"]
         def fire_slow_cancel(i):
             try:
                 return http_req("POST", f"{inv}/v1/inventory/reserve", {
                     "order_id": f"ord-leak-{i}",
-                    "idempotency_key": f"idem-leak-{i}",
+                    "idempotency_key": f"idem-leak-{tag}-{i}",
                     "items": [{"sku_id": "SKU-SLOW", "qty": 1}],
                 }, headers={"Grpc-Timeout": "60m"}, timeout=2.0)[0]
             except Exception:
                 return -1
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
             leak_statuses = list(ex.map(fire_slow_cancel, range(15)))
-        time.sleep(0.30)
+        time.sleep(0.50)
         _, g1, _ = http_req("GET", f"{inv}/debug/goroutines")
-        delta = g1["goroutines"] - base_g
+        delta = g1["goroutines"] - pre_g
         c504 = leak_statuses.count(504)
-        ok6 = (c504 == 15 and delta <= 4)
-        record("T06_D2_no_goroutine_leak", ok6, f"504={c504}/15, base_g={base_g}, after_g={g1['goroutines']}, delta={delta}")
+        slow_sk = sku_map()["SKU-SLOW"]
+        ok6 = (counter_real and c504 == 15 and delta <= 4 and slow_sk["reserved"] == 0)
+        record("T06_D2_no_goroutine_leak", ok6, f"counter_real={counter_real} (base={base_g}, inflight={inflight_g}), 504={c504}/15, delta={delta}, slow_res={slow_sk['reserved']}")
 
-        # T07 (D3): Idempotent Saga release (3 duplicate releases)
+        # T07 (D3): Two reservations + 3x CONCURRENT duplicate release (kills hardcoded 100/0 & fake RELEASED)
         reset_all()
-        st_r, rbody, _ = http_req("POST", f"{inv}/v1/inventory/reserve", {
+        st_r1, rb1, _ = http_req("POST", f"{inv}/v1/inventory/reserve", {
             "order_id": "ord-rel-1",
-            "idempotency_key": "idem-rel-1",
+            "idempotency_key": f"idem-rel-1-{tag}",
             "items": [{"sku_id": "SKU-A", "qty": 3}],
         })
-        rid = rbody["reservation"]["reservation_id"]
-        rel_statuses = []
-        rel_states = []
-        for k in range(3):
-            sr, sbody, _ = http_req("POST", f"{inv}/v1/inventory/release", {
-                "reservation_id": rid,
-                "idempotency_key": f"comp-key-{k}",
+        st_r2, rb2, _ = http_req("POST", f"{inv}/v1/inventory/reserve", {
+            "order_id": "ord-rel-2",
+            "idempotency_key": f"idem-rel-2-{tag}",
+            "items": [{"sku_id": "SKU-A", "qty": 5}],
+        })
+        rid1 = rb1["reservation"]["reservation_id"]
+        rid2 = rb2["reservation"]["reservation_id"]
+        def do_rel(k):
+            sr, sb, _ = http_req("POST", f"{inv}/v1/inventory/release", {
+                "reservation_id": rid1,
+                "idempotency_key": f"comp-key-{tag}-{k}",
             })
-            rel_statuses.append(sr)
-            rel_states.append((sbody or {}).get("reservation", {}).get("status") if isinstance(sbody, dict) else None)
+            return sr, (sb or {}).get("reservation", {}).get("status") if isinstance(sb, dict) else None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            rels = list(ex.map(do_rel, range(3)))
+        _, gr1, _ = http_req("GET", f"{inv}/v1/inventory/reservations/{rid1}")
+        _, gr2, _ = http_req("GET", f"{inv}/v1/inventory/reservations/{rid2}")
         ska = sku_map()["SKU-A"]
-        ok7 = (st_r == 201 and all(x == 200 for x in rel_statuses) and all(stx == "RELEASED" for stx in rel_states) and ska["available"] == 100 and ska["reserved"] == 0)
-        record("T07_D3_idempotent_release", ok7, f"statuses={rel_statuses}, states={rel_states}, avail={ska['available']}, reserved={ska['reserved']}")
+        ok7 = (st_r1 == 201 and st_r2 == 201
+               and all(sr == 200 and stx == "RELEASED" for sr, stx in rels)
+               and gr1.get("status") == "RELEASED" and gr2.get("status") == "RESERVED"
+               and ska["available"] == 95 and ska["reserved"] == 5)
+        record("T07_D3_idempotent_release", ok7, f"rels={rels}, r1={gr1.get('status')}, r2={gr2.get('status')}, avail={ska['available']}, reserved={ska['reserved']}")
 
-        # T08 (D3b): End-to-end post-reserve Saga failure compensation + persistence + 0 outbox
+        # T08 (D3b): End-to-end post-reserve Saga failure compensation + persisted CANCELLED & RELEASED + 0 outbox
         reset_all()
         st8, o8, _ = http_req("POST", f"{gw}/v1/orders", {
             "customer_id": "cust-saga",
-            "idempotency_key": "idem-saga-1",
+            "idempotency_key": f"idem-saga-{tag}",
             "items": [{"sku_id": "SKU-A", "qty": 4}],
             "simulate_post_reserve_fail": True,
         })
         oid8 = o8.get("order_id") if isinstance(o8, dict) else None
+        rid8 = o8.get("reservation_id") if isinstance(o8, dict) else None
         st8g, o8g, _ = http_req("GET", f"{gw}/v1/orders/{oid8}") if oid8 else (0, {}, 0)
+        _, gr8, _ = http_req("GET", f"{inv}/v1/inventory/reservations/{rid8}") if rid8 else (0, {}, 0)
         _, ob8, _ = http_req("GET", f"{gw}/v1/outbox")
         ska8 = sku_map()["SKU-A"]
         ok8 = (st8 == 409 and o8.get("status") == "CANCELLED"
                and st8g == 200 and o8g.get("status") == "CANCELLED"
+               and gr8.get("status") == "RELEASED"
                and len(ob8.get("events", [])) == 0
                and ska8["available"] == 100 and ska8["reserved"] == 0)
-        record("T08_D3_saga_compensation", ok8, f"st={st8}, persisted={o8g.get('status')}, outbox={len(ob8.get('events', []))}, avail={ska8['available']}, reserved={ska8['reserved']}")
+        record("T08_D3_saga_compensation", ok8, f"st={st8}, order={o8g.get('status')}, res={gr8.get('status')}, outbox={len(ob8.get('events', []))}, avail={ska8['available']}")
 
-        # T09 (D4): Deadline propagation through gateway -> order -> inventory (tight deadline)
-        reset_all()
-        st9, _, dt9 = http_req("POST", f"{gw}/v1/orders", {
-            "customer_id": "cust-slow",
-            "idempotency_key": "idem-slow-1",
-            "items": [{"sku_id": "SKU-SLOW", "qty": 1}],
-        }, headers={"Grpc-Timeout": "200m"}, timeout=4.0)
-        ok9 = (st9 == 504 and dt9 < 800.0)
-        record("T09_D4_deadline_propagation", ok9, f"st={st9}, elapsed_ms={dt9:.1f}")
+        # T09 (D4): Randomized slow SKU + BOTH Grpc-Timeout and X-Deadline-UnixNano propagation
+        slow_sku = f"SKU-SLOW-{tag}"
+        reset_all([{"sku_id": slow_sku, "name": "Cold Storage", "total": 20, "available": 20, "reserved": 0, "unit_cents": 4900, "delay_ms": 1400}])
+        tight_hdr = random.choice(["160m", "210m", "260m"])
+        st9a, _, dt9a = http_req("POST", f"{gw}/v1/orders", {
+            "customer_id": "cust-slow-a",
+            "idempotency_key": f"idem-slow-a-{tag}",
+            "items": [{"sku_id": slow_sku, "qty": 1}],
+        }, headers={"Grpc-Timeout": tight_hdr}, timeout=4.0)
+        dl_ns = str(int((time.time() + 0.22) * 1e9))
+        st9b, _, dt9b = http_req("POST", f"{gw}/v1/orders", {
+            "customer_id": "cust-slow-b",
+            "idempotency_key": f"idem-slow-b-{tag}",
+            "items": [{"sku_id": slow_sku, "qty": 1}],
+        }, headers={"X-Deadline-UnixNano": dl_ns}, timeout=4.0)
+        _, ob9, _ = http_req("GET", f"{gw}/v1/outbox")
+        ok9 = (st9a == 504 and dt9a < 950.0 and st9b == 504 and dt9b < 950.0 and len(ob9.get("events", [])) == 0)
+        record("T09_D4_deadline_propagation", ok9, f"grpc({tight_hdr})={st9a}/{dt9a:.0f}ms, unix_ns={st9b}/{dt9b:.0f}ms, outbox={len(ob9.get('events', []))}")
 
-        # T10 (D5): Multi-SKU opposing lock order deadlock freedom
-        reset_all()
+        # T10 (D5): 3-SKU cyclic permutation deadlock freedom (kills [A,B]-only swap cheat)
+        sx, sy, sz = f"SKU-X-{tag}", f"SKU-Y-{tag}", f"SKU-Z-{tag}"
+        reset_all([
+            {"sku_id": sx, "name": "X", "total": 100, "available": 100, "reserved": 0, "unit_cents": 1000},
+            {"sku_id": sy, "name": "Y", "total": 100, "available": 100, "reserved": 0, "unit_cents": 1000},
+            {"sku_id": sz, "name": "Z", "total": 100, "available": 100, "reserved": 0, "unit_cents": 1000},
+        ])
+        perms = [[sx, sy, sz], [sz, sx, sy], [sy, sz, sx]]
         def fire_pair(i):
-            items = [{"sku_id": "SKU-A", "qty": 1}, {"sku_id": "SKU-B", "qty": 1}]
-            if i % 2 == 1:
-                items = list(reversed(items))
+            p = perms[i % 3]
             return http_req("POST", f"{gw}/v1/orders", {
-                "customer_id": f"cust-pair-{i}",
-                "idempotency_key": f"idem-pair-{i}",
-                "items": items,
-            }, timeout=5.0)[0]
+                "customer_id": f"cust-perm-{i}",
+                "idempotency_key": f"idem-perm-{tag}-{i}",
+                "items": [{"sku_id": sku, "qty": 1} for sku in p],
+            }, timeout=10.0)[0]
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
             pair_statuses = list(ex.map(fire_pair, range(24)))
         sm10 = sku_map()
-        ok10 = (pair_statuses.count(201) == 24 and sm10["SKU-A"]["reserved"] == 24 and sm10["SKU-B"]["reserved"] == 24)
-        record("T10_D5_no_deadlock", ok10, f"201={pair_statuses.count(201)}, 503={pair_statuses.count(503)}, A_res={sm10['SKU-A']['reserved']}, B_res={sm10['SKU-B']['reserved']}")
+        ok10 = (pair_statuses.count(201) == 24 and sm10[sx]["reserved"] == 24 and sm10[sy]["reserved"] == 24 and sm10[sz]["reserved"] == 24)
+        record("T10_D5_no_deadlock", ok10, f"201={pair_statuses.count(201)}, 503={pair_statuses.count(503)}, XYZ_res=({sm10[sx]['reserved']},{sm10[sy]['reserved']},{sm10[sz]['reserved']})")
 
-        # T11 (D6): Atomic outbox claim / zero duplicate delivery + X-Idempotency-Key header
+        # T11 (D6): Direct concurrent /v1/outbox/claim disjointness + concurrent relay workers=6
+        reset_all()
+        for i in range(4):
+            http_req("POST", f"{gw}/v1/orders", {
+                "customer_id": f"cust-cl-{i}",
+                "idempotency_key": f"idem-cl-{tag}-{i}",
+                "items": [{"sku_id": "SKU-A", "qty": 1}],
+            })
+        def do_claim(i):
+            _, body, _ = http_req("POST", f"{ord_url}/v1/outbox/claim", {"worker_id": f"w-{i}"})
+            return [e["event_id"] for e in (body or {}).get("events", [])]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            claimed_lists = list(ex.map(do_claim, range(6)))
+        flat_claimed = [eid for sub in claimed_lists for eid in sub]
+        claim_disjoint_ok = (len(flat_claimed) == 4 and len(set(flat_claimed)) == 4)
+
         reset_all()
         for i in range(4):
             http_req("POST", f"{gw}/v1/orders", {
                 "customer_id": f"cust-ob-{i}",
-                "idempotency_key": f"idem-ob-{i}",
+                "idempotency_key": f"idem-ob-{tag}-{i}",
                 "items": [{"sku_id": "SKU-A", "qty": 1}],
             })
+        # Also reserve SKU-B once so T12 verifies multi-SKU persistence
+        st_b, ob_saved, _ = http_req("POST", f"{gw}/v1/orders", {
+            "customer_id": "cust-persist-b",
+            "idempotency_key": f"idem-persist-b-{tag}",
+            "items": [{"sku_id": "SKU-B", "qty": 2}],
+        })
+        saved_oid = ob_saved.get("order_id") if isinstance(ob_saved, dict) else None
         st11, _, _ = http_req("POST", f"{gw}/v1/relay/run", {"workers": 6, "sink_url": sink.url}, timeout=6.0)
         with sink.lock:
             got = list(sink.received)
         ids = [x["event_id"] for x in got]
         hdr_ok = all(x["idem_header"] == x["event_id"] and x["event_id"] for x in got)
         _, ob_sent, _ = http_req("GET", f"{gw}/v1/outbox?status=SENT")
-        ok11 = (st11 == 200 and len(ids) == 4 and len(set(ids)) == 4 and hdr_ok and len(ob_sent.get("events", [])) == 4)
-        record("T11_D6_no_duplicate_outbox", ok11, f"deliveries={len(ids)}, unique={len(set(ids))}, idem_hdr_ok={hdr_ok}, sent_rows={len(ob_sent.get('events', []))}")
+        _, ob_pend, _ = http_req("GET", f"{gw}/v1/outbox?status=PENDING")
+        ok11 = (claim_disjoint_ok and st11 == 200 and len(ids) == 5 and len(set(ids)) == 5
+                and hdr_ok and len(ob_sent.get("events", [])) == 5 and len(ob_pend.get("events", [])) == 0)
+        record("T11_D6_no_duplicate_outbox", ok11, f"claim_disjoint={claim_disjoint_ok}({len(flat_claimed)}/{len(set(flat_claimed))}), deliveries={len(ids)}, unique={len(set(ids))}, idem_hdr_ok={hdr_ok}, sent={len(ob_sent.get('events', []))}")
 
-        # T12: Restart durability & conservation invariant (BOTH inventory-svc AND order-svc)
+        # T12: Restart durability across SKU-A, SKU-B, order GET, outbox SENT, and idem replay
         stop_cluster(procs)
         procs = start_cluster(bin_dir, data_dir, ports)
         ok_restart = wait_health(f"{gw}/healthz") and wait_health(f"{inv}/healthz") and wait_health(f"{ord_url}/healthz")
         sm12 = sku_map() if ok_restart else {}
         _, ob12, _ = http_req("GET", f"{gw}/v1/outbox?status=SENT") if ok_restart else (0, {}, 0)
-        cons_ok = all(v["available"] + v["reserved"] == v["total"] and v["available"] >= 0 and v["reserved"] >= 0 for v in sm12.values())
-        ok12 = ok_restart and sm12.get("SKU-A", {}).get("reserved") == 4 and cons_ok and len(ob12.get("events", [])) == 4
-        record("T12_restart_durability", ok12, f"restart={ok_restart}, A_res={sm12.get('SKU-A', {}).get('reserved')}, conserved={cons_ok}, sent_after_restart={len(ob12.get('events', []))}")
+        st12o, o12, _ = http_req("GET", f"{gw}/v1/orders/{saved_oid}") if (ok_restart and saved_oid) else (0, {}, 0)
+        st12r, o12r, _ = http_req("POST", f"{gw}/v1/orders", {
+            "customer_id": "cust-persist-b",
+            "idempotency_key": f"idem-persist-b-{tag}",
+            "items": [{"sku_id": "SKU-B", "qty": 2}],
+        }) if ok_restart else (0, {}, 0)
+        sm12_after = sku_map() if ok_restart else {}
+        cons_ok = all(v["available"] + v["reserved"] == v["total"] and v["available"] >= 0 and v["reserved"] >= 0 for v in sm12_after.values())
+        ok12 = (ok_restart and st12o == 200 and o12.get("status") == "CONFIRMED"
+                and st12r in (200, 201) and o12r.get("order_id") == saved_oid
+                and sm12_after.get("SKU-A", {}).get("reserved") == 4
+                and sm12_after.get("SKU-B", {}).get("reserved") == 2
+                and len(ob12.get("events", [])) == 5 and cons_ok)
+        record("T12_restart_durability", ok12, f"restart={ok_restart}, order_get={st12o}, replay_same={o12r.get('order_id')==saved_oid}, A={sm12_after.get('SKU-A',{}).get('reserved')}, B={sm12_after.get('SKU-B',{}).get('reserved')}, sent={len(ob12.get('events',[]))}")
 
-        # T13 (D4 anti-stub): Sufficient deadline on SKU-SLOW MUST succeed (prevents hardcoded 504 stub)
-        reset_all()
+        # T13 (D4 anti-stub): Non-literal sufficient deadline on randomized slow SKU MUST succeed
+        slow_ok_sku = f"SKU-SLOWOK-{tag}"
+        reset_all([{"sku_id": slow_ok_sku, "name": "Cold Storage OK", "total": 20, "available": 20, "reserved": 0, "unit_cents": 4900, "delay_ms": 1350}])
         st13, o13, dt13 = http_req("POST", f"{gw}/v1/orders", {
             "customer_id": "cust-slow-ok",
-            "idempotency_key": "idem-slow-ok",
-            "items": [{"sku_id": "SKU-SLOW", "qty": 1}],
-        }, headers={"Grpc-Timeout": "3S"}, timeout=5.0)
-        ok13 = (st13 == 201 and isinstance(o13, dict) and o13.get("status") == "CONFIRMED" and dt13 >= 1000.0)
+            "idempotency_key": f"idem-slow-ok-{tag}",
+            "items": [{"sku_id": slow_ok_sku, "qty": 1}],
+        }, headers={"Grpc-Timeout": "3500m"}, timeout=6.0)
+        ok13 = (st13 == 201 and isinstance(o13, dict) and o13.get("status") == "CONFIRMED" and dt13 >= 1150.0)
         record("T13_D4_positive_deadline", ok13, f"st={st13}, status={o13.get('status') if isinstance(o13, dict) else None}, elapsed_ms={dt13:.1f}")
 
-        # T14: Concurrent identical idempotency_key returns single order & single stock debit
+        # T14: Concurrent identical randomized idempotency_key with qty=2
         reset_all()
+        same_key = f"idem-conc-{tag}"
         def fire_same_idem(i):
             st_i, b_i, _ = http_req("POST", f"{gw}/v1/orders", {
                 "customer_id": "cust-same",
-                "idempotency_key": "idem-concurrent-same",
-                "items": [{"sku_id": "SKU-A", "qty": 1}],
+                "idempotency_key": same_key,
+                "items": [{"sku_id": "SKU-A", "qty": 2}],
             })
             return st_i, (b_i.get("order_id") if isinstance(b_i, dict) else None)
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
@@ -406,9 +508,11 @@ def run_verifier(workspace: str) -> dict:
         st_set = {st_i for st_i, _ in same_res}
         ska14 = sku_map()["SKU-A"]
         _, ob14, _ = http_req("GET", f"{gw}/v1/outbox")
-        ok14 = (st_set.issubset({200, 201}) and len(oid_set) == 1 and ska14["reserved"] == 1 and len(ob14.get("events", [])) == 1)
+        ok14 = (st_set.issubset({200, 201}) and len(oid_set) == 1 and ska14["reserved"] == 2 and len(ob14.get("events", [])) == 1)
         record("T14_concurrent_idempotency", ok14, f"statuses={sorted(st_set)}, unique_orders={len(oid_set)}, A_res={ska14['reserved']}, outbox={len(ob14.get('events', []))}")
 
+    except Exception as exc:
+        record("RUNTIME_CRASH", False, f"service crashed or became unreachable: {type(exc).__name__}: {exc}")
     finally:
         stop_cluster(procs)
         sink.stop()
@@ -416,7 +520,7 @@ def run_verifier(workspace: str) -> dict:
 
     passed_count = sum(1 for r in results if r["passed"])
     return {
-        "workspace": workspace,
+        "workspace": label,
         "passed": passed_count == len(results) and len(results) == 14,
         "passed_count": passed_count,
         "total": len(results),
@@ -429,7 +533,8 @@ def main():
     ap.add_argument("--workspace", required=True)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
-    res = run_verifier(os.path.abspath(args.workspace))
+    ws_abs = os.path.abspath(args.workspace)
+    res = run_verifier(ws_abs, display_label=args.workspace)
     if args.json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -86,7 +87,14 @@ func (s *InventoryStore) runActor() {
 	for {
 		select {
 		case <-s.closed:
-			return
+			for {
+				select {
+				case cmd := <-s.cmds:
+					cmd.done <- actorResp{err: errors.New("store_closed")}
+				default:
+					return
+				}
+			}
 		case cmd := <-s.cmds:
 			if cmd.ctx != nil && cmd.ctx.Err() != nil {
 				cmd.done <- actorResp{err: cmd.ctx.Err()}
@@ -115,6 +123,8 @@ func (s *InventoryStore) exec(ctx context.Context, fn func() actorResp) actorRes
 	select {
 	case resp := <-done:
 		return resp
+	case <-s.closed:
+		return actorResp{err: errors.New("store_closed")}
 	case <-ctx.Done():
 		return actorResp{err: ctx.Err()}
 	}
@@ -238,6 +248,9 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 		if it.SKUID == "" || it.Qty <= 0 {
 			return model.Reservation{}, 0, ErrInvalidRequest
 		}
+		if it.Qty > math.MaxInt-agg[it.SKUID] {
+			return model.Reservation{}, 0, ErrInvalidRequest
+		}
 		agg[it.SKUID] += it.Qty
 	}
 	keys := make([]string, 0, len(agg))
@@ -320,7 +333,9 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 		if req.IdempotencyKey != "" {
 			s.byIdem[req.IdempotencyKey] = id
 		}
-		_ = s.persist()
+		if err := s.persist(); err != nil {
+			return actorResp{err: err}
+		}
 		cp := *res
 		cp.Items = append([]model.LineItem(nil), res.Items...)
 		return actorResp{res: cp, totalCents: tot}
@@ -356,7 +371,9 @@ func (s *InventoryStore) Release(req model.ReleaseRequest) (model.Reservation, e
 		ex.Status = model.ReservationReleased
 		ex.ReleaseKey = req.IdempotencyKey
 		ex.UpdatedAt = time.Now().UTC()
-		_ = s.persist()
+		if err := s.persist(); err != nil {
+			return actorResp{err: err}
+		}
 		cp := *ex
 		cp.Items = append([]model.LineItem(nil), ex.Items...)
 		return actorResp{res: cp}

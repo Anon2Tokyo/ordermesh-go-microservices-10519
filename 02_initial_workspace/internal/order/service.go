@@ -90,7 +90,7 @@ func (s *Service) handleOrders(w http.ResponseWriter, r *http.Request) {
 		Reservation model.Reservation `json:"reservation"`
 		TotalCents  int64             `json:"total_cents"`
 	}
-		status, raw, err := s.inv.PostJSON(context.Background(), "/v1/inventory/reserve", reserveReq, &reserveResp, nil)
+	status, raw, err := s.inv.PostJSON(context.Background(), "/v1/inventory/reserve", reserveReq, &reserveResp, nil)
 	if err != nil {
 		writeJSON(w, http.StatusGatewayTimeout, model.APIError{Code: "inventory_timeout", Message: err.Error()})
 		return
@@ -170,7 +170,7 @@ func (s *Service) handleListOutbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleClaimOutbox(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"events": s.store.ListPendingOutbox()})
+	writeJSON(w, http.StatusOK, map[string]any{"events": s.store.ListPendingOutbox()})
 }
 
 func (s *Service) handleAckOutbox(w http.ResponseWriter, r *http.Request) {

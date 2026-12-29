@@ -72,7 +72,7 @@ func (c *Client) PostJSON(ctx context.Context, path string, payload any, out any
 	if err != nil {
 		return 0, nil, err
 	}
-		outCtx, cancel := context.WithTimeout(context.Background(), DefaultTimeout)
+	outCtx, cancel := context.WithTimeout(context.Background(), DefaultTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(outCtx, http.MethodPost, c.BaseURL+path, bytes.NewReader(body))

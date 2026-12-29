@@ -17,7 +17,7 @@ func proxy(targetBase string) http.HandlerFunc {
 	client := &http.Client{}
 	base := strings.TrimRight(targetBase, "/")
 	return func(w http.ResponseWriter, r *http.Request) {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, r.Method, base+r.URL.RequestURI(), r.Body)
 		if err != nil {

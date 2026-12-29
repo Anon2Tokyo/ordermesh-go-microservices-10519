@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -204,6 +205,9 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 		if it.SKUID == "" || it.Qty <= 0 {
 			return model.Reservation{}, 0, ErrInvalidRequest
 		}
+		if it.Qty > math.MaxInt-agg[it.SKUID] {
+			return model.Reservation{}, 0, ErrInvalidRequest
+		}
 		agg[it.SKUID] += it.Qty
 	}
 	keys := make([]string, 0, len(agg))
@@ -344,7 +348,9 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 	if req.IdempotencyKey != "" {
 		s.byIdem[req.IdempotencyKey] = id
 	}
-	_ = s.persist()
+	if err := s.persist(); err != nil {
+		return model.Reservation{}, 0, err
+	}
 	cp := *r
 	cp.Items = append([]model.LineItem(nil), r.Items...)
 	return cp, totalCents, nil
@@ -378,7 +384,9 @@ func (s *InventoryStore) Release(req model.ReleaseRequest) (model.Reservation, e
 	r.Status = model.ReservationReleased
 	r.ReleaseKey = req.IdempotencyKey
 	r.UpdatedAt = time.Now().UTC()
-	_ = s.persist()
+	if err := s.persist(); err != nil {
+		return model.Reservation{}, err
+	}
 	cp := *r
 	cp.Items = append([]model.LineItem(nil), r.Items...)
 	return cp, nil

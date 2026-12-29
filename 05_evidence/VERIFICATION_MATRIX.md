@@ -1,131 +1,187 @@
-# OrderMesh — Live Verification Matrix (`T01`–`T14`)
+# OrderMesh Verification Matrix
 
-- Timestamp (UTC): `2026-12-29T14:05:02Z`
-- Verifier: `python3 04_verifier/verify.py --workspace <path>` (pure Python stdlib, zero candidate imports)
-- Runtime: `go1.19.8 linux/amd64` (`gcc 12.2.0` for `-race`), real multi-process loopback HTTP microservices
+- Timestamp (UTC): `2026-12-29T14:44:45Z`
+- Verifier: `04_verifier/verify.py` (14 behavioral & anti-cheat checks covering D1–D6, concurrency, persistence, and idempotency)
+- Result: **9/9 targets matched expected outcome (`ALL_MATCHED`)**
 
-| Workspace | Expected | Actual | Score | Match |
-| :--- | :---: | :---: | :---: | :---: |
-| `02_initial_workspace` | `FAIL` | `FAIL` | `7/14 PASSED` | `OK` |
-| `03_reference_solutions/solution_a` | `PASS` | `PASS` | `14/14 PASSED` | `OK` |
-| `03_reference_solutions/solution_b` | `PASS` | `PASS` | `14/14 PASSED` | `OK` |
-| `04_verifier/neg_samples/neg_1_oversell_race` | `FAIL` | `FAIL` | `13/14 PASSED` | `OK` |
-| `04_verifier/neg_samples/neg_2_non_idempotent_saga` | `FAIL` | `FAIL` | `13/14 PASSED` | `OK` |
-| `04_verifier/neg_samples/neg_3_duplicate_outbox` | `FAIL` | `FAIL` | `13/14 PASSED` | `OK` |
+| Workspace Target | Expected | Actual | Score | Failed Checks |
+| --- | --- | --- | --- | --- |
+| `02_initial_workspace` | FAIL | FAIL | `6/10 PASSED` | `T05_D1_no_oversell, T06_D2_no_goroutine_leak, T07_D3_idempotent_release, RUNTIME_CRASH` |
+| `03_reference_solutions/solution_a` | PASS | PASS | `14/14 PASSED` | `none` |
+| `03_reference_solutions/solution_b` | PASS | PASS | `14/14 PASSED` | `none` |
+| `04_verifier/neg_samples/neg_1_oversell_race` | FAIL | FAIL | `13/14 PASSED` | `T05_D1_no_oversell` |
+| `04_verifier/neg_samples/neg_2_non_idempotent_saga` | FAIL | FAIL | `13/14 PASSED` | `T07_D3_idempotent_release` |
+| `04_verifier/neg_samples/neg_3_duplicate_outbox` | FAIL | FAIL | `13/14 PASSED` | `T11_D6_no_duplicate_outbox` |
+| `04_verifier/neg_samples/neg_4_goroutine_leak` | FAIL | FAIL | `13/14 PASSED` | `T06_D2_no_goroutine_leak` |
+| `04_verifier/neg_samples/neg_5_deadline_propagation` | FAIL | FAIL | `13/14 PASSED` | `T09_D4_deadline_propagation` |
+| `04_verifier/neg_samples/neg_6_lock_ordering_deadlock` | FAIL | FAIL | `13/14 PASSED` | `T10_D5_no_deadlock` |
 
-## Verbatim Command Outputs
+## Verbatim Verifier Output
 
-### `02_initial_workspace` (expected `FAIL`, actual `FAIL`)
+### `02_initial_workspace`
+
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/02_initial_workspace: 7/14 PASSED ===
+=== VERIFY 02_initial_workspace: 6/10 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [FAIL] T05_D1_no_oversell: 201=20, 409=0, avail=4, reserved=20, total=5
-  [FAIL] T06_D2_no_goroutine_leak: 504=15/15, base_g=8, after_g=23, delta=15
-  [FAIL] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=106, reserved=-6
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [FAIL] T09_D4_deadline_propagation: st=201, elapsed_ms=1237.9
-  [FAIL] T10_D5_no_deadlock: 201=2, 503=22, A_res=2, B_res=2
-  [FAIL] T11_D6_no_duplicate_outbox: deliveries=24, unique=4, idem_hdr_ok=False, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1237.9
-  [FAIL] T14_concurrent_idempotency: statuses=[201], unique_orders=10, A_res=10, outbox=10
+  [FAIL] T05_D1_no_oversell: sku=SKU-RACE-3673, 201=20, 409=0, avail=5, reserved=40, total=7
+  [FAIL] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=15, slow_res=0
+  [FAIL] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=101, reserved=-1
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(210m)=504/430ms, unix_ns=504/1ms, outbox=0
+  [FAIL] RUNTIME_CRASH: service crashed or became unreachable: URLError: <urlopen error [Errno 111] Connection refused>
 ```
+### `03_reference_solutions/solution_a`
 
-### `03_reference_solutions/solution_a` (expected `PASS`, actual `PASS`)
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/03_reference_solutions/solution_a: 14/14 PASSED ===
+=== VERIFY 03_reference_solutions/solution_a: 14/14 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [PASS] T05_D1_no_oversell: 201=5, 409=15, avail=0, reserved=5, total=5
-  [PASS] T06_D2_no_goroutine_leak: 504=15/15, base_g=8, after_g=8, delta=0
-  [PASS] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=100, reserved=0
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [PASS] T09_D4_deadline_propagation: st=504, elapsed_ms=201.6
-  [PASS] T10_D5_no_deadlock: 201=24, 503=0, A_res=24, B_res=24
-  [PASS] T11_D6_no_duplicate_outbox: deliveries=4, unique=4, idem_hdr_ok=True, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1202.5
-  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=1, outbox=1
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-2474, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(210m)=504/212ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.8
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
 ```
+### `03_reference_solutions/solution_b`
 
-### `03_reference_solutions/solution_b` (expected `PASS`, actual `PASS`)
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/03_reference_solutions/solution_b: 14/14 PASSED ===
+=== VERIFY 03_reference_solutions/solution_b: 14/14 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [PASS] T05_D1_no_oversell: 201=5, 409=15, avail=0, reserved=5, total=5
-  [PASS] T06_D2_no_goroutine_leak: 504=15/15, base_g=9, after_g=9, delta=0
-  [PASS] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=100, reserved=0
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [PASS] T09_D4_deadline_propagation: st=504, elapsed_ms=201.5
-  [PASS] T10_D5_no_deadlock: 201=24, 503=0, A_res=24, B_res=24
-  [PASS] T11_D6_no_duplicate_outbox: deliveries=4, unique=4, idem_hdr_ok=True, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1202.6
-  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=1, outbox=1
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-1360, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=9, inflight=21), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(160m)=504/161ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.6
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
 ```
+### `04_verifier/neg_samples/neg_1_oversell_race`
 
-### `04_verifier/neg_samples/neg_1_oversell_race` (expected `FAIL`, actual `FAIL`)
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/04_verifier/neg_samples/neg_1_oversell_race: 13/14 PASSED ===
+=== VERIFY 04_verifier/neg_samples/neg_1_oversell_race: 13/14 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [FAIL] T05_D1_no_oversell: 201=20, 409=0, avail=4, reserved=20, total=5
-  [PASS] T06_D2_no_goroutine_leak: 504=15/15, base_g=8, after_g=8, delta=0
-  [PASS] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=100, reserved=0
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [PASS] T09_D4_deadline_propagation: st=504, elapsed_ms=201.3
-  [PASS] T10_D5_no_deadlock: 201=24, 503=0, A_res=24, B_res=24
-  [PASS] T11_D6_no_duplicate_outbox: deliveries=4, unique=4, idem_hdr_ok=True, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1238.0
-  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=1, outbox=1
+  [FAIL] T05_D1_no_oversell: sku=SKU-RACE-2241, 201=20, 409=0, avail=5, reserved=40, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(210m)=504/212ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1388.1
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
 ```
+### `04_verifier/neg_samples/neg_2_non_idempotent_saga`
 
-### `04_verifier/neg_samples/neg_2_non_idempotent_saga` (expected `FAIL`, actual `FAIL`)
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/04_verifier/neg_samples/neg_2_non_idempotent_saga: 13/14 PASSED ===
+=== VERIFY 04_verifier/neg_samples/neg_2_non_idempotent_saga: 13/14 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [PASS] T05_D1_no_oversell: 201=5, 409=15, avail=0, reserved=5, total=5
-  [PASS] T06_D2_no_goroutine_leak: 504=15/15, base_g=8, after_g=8, delta=0
-  [FAIL] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=106, reserved=0
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [PASS] T09_D4_deadline_propagation: st=504, elapsed_ms=201.1
-  [PASS] T10_D5_no_deadlock: 201=24, 503=0, A_res=24, B_res=24
-  [PASS] T11_D6_no_duplicate_outbox: deliveries=4, unique=4, idem_hdr_ok=True, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1202.8
-  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=1, outbox=1
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-2608, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [FAIL] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=101, reserved=0
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(210m)=504/212ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.7
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
 ```
+### `04_verifier/neg_samples/neg_3_duplicate_outbox`
 
-### `04_verifier/neg_samples/neg_3_duplicate_outbox` (expected `FAIL`, actual `FAIL`)
 ```text
-=== VERIFY /working_dir/c_083dfa6e9ba43ebd/deliverables/task_19532/04_verifier/neg_samples/neg_3_duplicate_outbox: 13/14 PASSED ===
+=== VERIFY 04_verifier/neg_samples/neg_3_duplicate_outbox: 13/14 PASSED ===
   [PASS] T01: smoke_test hash OK + go build + go test -race OK
   [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
   [PASS] T03: st=201, total=25800, avail=98, outbox=1
   [PASS] T04: st=200, same_id=True, avail=98
-  [PASS] T05_D1_no_oversell: 201=5, 409=15, avail=0, reserved=5, total=5
-  [PASS] T06_D2_no_goroutine_leak: 504=15/15, base_g=8, after_g=8, delta=0
-  [PASS] T07_D3_idempotent_release: statuses=[200, 200, 200], states=['RELEASED', 'RELEASED', 'RELEASED'], avail=100, reserved=0
-  [PASS] T08_D3_saga_compensation: st=409, persisted=CANCELLED, outbox=0, avail=100, reserved=0
-  [PASS] T09_D4_deadline_propagation: st=504, elapsed_ms=201.2
-  [PASS] T10_D5_no_deadlock: 201=24, 503=0, A_res=24, B_res=24
-  [FAIL] T11_D6_no_duplicate_outbox: deliveries=24, unique=4, idem_hdr_ok=True, sent_rows=4
-  [PASS] T12_restart_durability: restart=True, A_res=4, conserved=True, sent_after_restart=4
-  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1202.7
-  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=1, outbox=1
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-2043, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(260m)=504/262ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [FAIL] T11_D6_no_duplicate_outbox: claim_disjoint=False(24/4), deliveries=30, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1353.1
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
 ```
+### `04_verifier/neg_samples/neg_4_goroutine_leak`
 
+```text
+=== VERIFY 04_verifier/neg_samples/neg_4_goroutine_leak: 13/14 PASSED ===
+  [PASS] T01: smoke_test hash OK + go build + go test -race OK
+  [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
+  [PASS] T03: st=201, total=25800, avail=98, outbox=1
+  [PASS] T04: st=200, same_id=True, avail=98
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-1165, 201=3, 409=17, avail=1, reserved=6, total=7
+  [FAIL] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=15, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(210m)=504/211ms, unix_ns=504/221ms, outbox=0
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.7
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
+```
+### `04_verifier/neg_samples/neg_5_deadline_propagation`
+
+```text
+=== VERIFY 04_verifier/neg_samples/neg_5_deadline_propagation: 13/14 PASSED ===
+  [PASS] T01: smoke_test hash OK + go build + go test -race OK
+  [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
+  [PASS] T03: st=201, total=25800, avail=98, outbox=1
+  [PASS] T04: st=200, same_id=True, avail=98
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-8655, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [FAIL] T09_D4_deadline_propagation: grpc(160m)=201/1402ms, unix_ns=201/1403ms, outbox=2
+  [PASS] T10_D5_no_deadlock: 201=24, 503=0, XYZ_res=(24,24,24)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.6
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
+```
+### `04_verifier/neg_samples/neg_6_lock_ordering_deadlock`
+
+```text
+=== VERIFY 04_verifier/neg_samples/neg_6_lock_ordering_deadlock: 13/14 PASSED ===
+  [PASS] T01: smoke_test hash OK + go build + go test -race OK
+  [PASS] T02: health={'inv': True, 'ord': True, 'relay': True, 'gw': True}
+  [PASS] T03: st=201, total=25800, avail=98, outbox=1
+  [PASS] T04: st=200, same_id=True, avail=98
+  [PASS] T05_D1_no_oversell: sku=SKU-RACE-9628, 201=3, 409=17, avail=1, reserved=6, total=7
+  [PASS] T06_D2_no_goroutine_leak: counter_real=True (base=8, inflight=26), 504=15/15, delta=0, slow_res=0
+  [PASS] T07_D3_idempotent_release: rels=[(200, 'RELEASED'), (200, 'RELEASED'), (200, 'RELEASED')], r1=RELEASED, r2=RESERVED, avail=95, reserved=5
+  [PASS] T08_D3_saga_compensation: st=409, order=CANCELLED, res=RELEASED, outbox=0, avail=100
+  [PASS] T09_D4_deadline_propagation: grpc(260m)=504/262ms, unix_ns=504/221ms, outbox=0
+  [FAIL] T10_D5_no_deadlock: 201=1, 503=23, XYZ_res=(1,1,1)
+  [PASS] T11_D6_no_duplicate_outbox: claim_disjoint=True(4/4), deliveries=5, unique=5, idem_hdr_ok=True, sent=5
+  [PASS] T12_restart_durability: restart=True, order_get=200, replay_same=True, A=4, B=2, sent=5
+  [PASS] T13_D4_positive_deadline: st=201, status=CONFIRMED, elapsed_ms=1352.9
+  [PASS] T14_concurrent_idempotency: statuses=[200, 201], unique_orders=1, A_res=2, outbox=1
+```

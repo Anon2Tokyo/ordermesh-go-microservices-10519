@@ -1,6 +1,6 @@
 # Task Spec & Acceptance Alignment (`ClawHunt #19532`)
 
-- **Order**: `#19532` — `[客户代发] B5 缺陷修复·Go 微服务·专家·#10519（平台托管 $117）`
+- **Order**: `#19532` (ref `#10519`) — `B5 Bugfix · Go Microservices · Expert`
 - **Topic**: `OrderMesh` — Distributed Order & Inventory Reservation Go Microservices (6 Expert Concurrency & Consistency Defects)
 - **Uniqueness**: Completely distinct language (Go), domain (order/inventory Saga + outbox), architecture (4-service loopback HTTP cluster), and defect set from all other orders; verified via SHA-256 fingerprints in `uniqueness_check.json`.
 

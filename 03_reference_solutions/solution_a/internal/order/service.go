@@ -15,10 +15,10 @@ import (
 )
 
 type Service struct {
-	store      *store.OrderStore
-	inv        *rpc.Client
-	idemMu     sync.Mutex
-	idemLocks  map[string]*sync.Mutex
+	store     *store.OrderStore
+	inv       *rpc.Client
+	idemMu    sync.Mutex
+	idemLocks map[string]*sync.Mutex
 }
 
 func NewService(s *store.OrderStore, inventoryURL string) *Service {

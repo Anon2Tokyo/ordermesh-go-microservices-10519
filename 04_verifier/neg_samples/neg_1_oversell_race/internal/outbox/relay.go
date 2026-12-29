@@ -89,12 +89,14 @@ func (rl *Relay) dispatchOnce(ctx context.Context, workerID, sink string) int {
 			rpc.HeaderIdempotencyKey: evt.EventID,
 		}
 		st, _, err := sinkClient.PostJSON(ctx, "", evt, nil, headers)
+		ctrlCtx, ctrlCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		if err == nil && st >= 200 && st < 300 {
-			_, _, _ = rl.orderClient.PostJSON(ctx, "/v1/outbox/ack", map[string]any{"event_id": evt.EventID}, nil, nil)
+			_, _, _ = rl.orderClient.PostJSON(ctrlCtx, "/v1/outbox/ack", map[string]any{"event_id": evt.EventID}, nil, nil)
 			dispatched++
 		} else {
-			_, _, _ = rl.orderClient.PostJSON(ctx, "/v1/outbox/nack", map[string]any{"event_id": evt.EventID}, nil, nil)
+			_, _, _ = rl.orderClient.PostJSON(ctrlCtx, "/v1/outbox/nack", map[string]any{"event_id": evt.EventID}, nil, nil)
 		}
+		ctrlCancel()
 	}
 	return dispatched
 }
