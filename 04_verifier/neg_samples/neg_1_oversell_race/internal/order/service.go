@@ -80,7 +80,10 @@ func (s *Service) handleReset(w http.ResponseWriter, r *http.Request) {
 	s.idemMu.Lock()
 	s.idemLocks = make(map[string]*sync.Mutex)
 	s.idemMu.Unlock()
-	_ = s.store.Reset()
+	if err := s.store.Reset(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, model.APIError{Code: "internal_error", Message: err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -160,7 +163,11 @@ func (s *Service) handleOrders(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		}
-		saved, _ := s.store.SaveOrderWithOutbox(o, nil)
+		saved, err := s.store.SaveOrderWithOutbox(o, nil)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, model.APIError{Code: "internal_error", Message: err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusConflict, saved)
 		return
 	}
@@ -189,7 +196,17 @@ func (s *Service) handleOrders(w http.ResponseWriter, r *http.Request) {
 		Status:    model.OutboxPending,
 		CreatedAt: now,
 	}
-	saved, _ := s.store.SaveOrderWithOutbox(o, evt)
+	saved, err := s.store.SaveOrderWithOutbox(o, evt)
+	if err != nil {
+		compCtx, compCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _, _ = s.inv.PostJSON(compCtx, "/v1/inventory/release", model.ReleaseRequest{
+			ReservationID:  reserveResp.Reservation.ReservationID,
+			IdempotencyKey: "comp-persist-" + orderID,
+		}, nil, nil)
+		compCancel()
+		writeJSON(w, http.StatusInternalServerError, model.APIError{Code: "internal_error", Message: err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusCreated, saved)
 }
 

@@ -191,18 +191,28 @@ func (s *InventoryStore) Reset(skus []*model.SKU) error {
 	r := s.exec(context.Background(), func() actorResp {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		for _, item := range skus {
+			if item == nil || item.SKUID == "" {
+				return actorResp{err: ErrInvalidRequest}
+			}
+		}
+		prevSkus, prevRes, prevIdem := s.skus, s.res, s.byIdem
 		s.skus = make(map[string]*model.SKU)
 		s.res = make(map[string]*model.Reservation)
 		s.byIdem = make(map[string]string)
 		if len(skus) == 0 {
 			s.seedDefaultsLocked()
-			return actorResp{}
+		} else {
+			for _, item := range skus {
+				cp := *item
+				s.skus[cp.SKUID] = &cp
+			}
 		}
-		for _, item := range skus {
-			cp := *item
-			s.skus[cp.SKUID] = &cp
+		if err := s.persist(); err != nil {
+			s.skus, s.res, s.byIdem = prevSkus, prevRes, prevIdem
+			return actorResp{err: err}
 		}
-		return actorResp{err: s.persist()}
+		return actorResp{}
 	})
 	return r.err
 }
@@ -307,7 +317,15 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 			if sku.Available < agg[id] {
 				return actorResp{err: ErrInsufficientStock}
 			}
-			tot += sku.UnitCents * int64(agg[id])
+			qty64 := int64(agg[id])
+			if sku.UnitCents < 0 || (sku.UnitCents > 0 && qty64 > math.MaxInt64/sku.UnitCents) {
+				return actorResp{err: ErrInvalidRequest}
+			}
+			line := sku.UnitCents * qty64
+			if line > math.MaxInt64-tot {
+				return actorResp{err: ErrInvalidRequest}
+			}
+			tot += line
 		}
 		for _, id := range keys {
 			s.skus[id].Available -= agg[id]
@@ -334,6 +352,15 @@ func (s *InventoryStore) Reserve(ctx context.Context, req model.ReserveRequest) 
 			s.byIdem[req.IdempotencyKey] = id
 		}
 		if err := s.persist(); err != nil {
+			delete(s.res, id)
+			if req.IdempotencyKey != "" {
+				delete(s.byIdem, req.IdempotencyKey)
+			}
+			for _, k := range keys {
+				s.skus[k].Available += agg[k]
+				s.skus[k].Reserved -= agg[k]
+			}
+			s.seq--
 			return actorResp{err: err}
 		}
 		cp := *res
@@ -356,8 +383,16 @@ func (s *InventoryStore) Release(req model.ReleaseRequest) (model.Reservation, e
 			cp.Items = append([]model.LineItem(nil), ex.Items...)
 			return actorResp{res: cp}
 		}
+		type skuSnap struct {
+			avail int
+			res   int
+		}
+		snaps := make(map[string]skuSnap, len(ex.Items))
 		for _, it := range ex.Items {
 			if sk, ok2 := s.skus[it.SKUID]; ok2 {
+				if _, seen := snaps[it.SKUID]; !seen {
+					snaps[it.SKUID] = skuSnap{avail: sk.Available, res: sk.Reserved}
+				}
 				sk.Available += it.Qty
 				sk.Reserved -= it.Qty
 				if sk.Reserved < 0 {
@@ -368,10 +403,16 @@ func (s *InventoryStore) Release(req model.ReleaseRequest) (model.Reservation, e
 				}
 			}
 		}
+		prevStatus, prevKey, prevUpdated := ex.Status, ex.ReleaseKey, ex.UpdatedAt
 		ex.Status = model.ReservationReleased
 		ex.ReleaseKey = req.IdempotencyKey
 		ex.UpdatedAt = time.Now().UTC()
 		if err := s.persist(); err != nil {
+			ex.Status, ex.ReleaseKey, ex.UpdatedAt = prevStatus, prevKey, prevUpdated
+			for id, sn := range snaps {
+				s.skus[id].Available = sn.avail
+				s.skus[id].Reserved = sn.res
+			}
 			return actorResp{err: err}
 		}
 		cp := *ex

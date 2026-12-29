@@ -71,6 +71,10 @@ func (s *Service) handleReset(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if err := s.store.Reset(body.SKUs); err != nil {
+		if errors.Is(err, store.ErrInvalidRequest) {
+			writeJSON(w, http.StatusBadRequest, model.APIError{Code: "invalid_request", Message: err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, model.APIError{Code: "reset_failed", Message: err.Error()})
 		return
 	}

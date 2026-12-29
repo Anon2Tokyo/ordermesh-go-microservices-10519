@@ -93,10 +93,15 @@ func (s *OrderStore) persist() error {
 func (s *OrderStore) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevOrders, prevIdem, prevOutbox := s.orders, s.byIdem, s.outbox
 	s.orders = make(map[string]*model.Order)
 	s.byIdem = make(map[string]string)
 	s.outbox = make(map[string]*model.OutboxEvent)
-	return s.persist()
+	if err := s.persist(); err != nil {
+		s.orders, s.byIdem, s.outbox = prevOrders, prevIdem, prevOutbox
+		return err
+	}
+	return nil
 }
 
 func (s *OrderStore) NextID(prefix string) string {
@@ -128,7 +133,16 @@ func (s *OrderStore) SaveOrderWithOutbox(o model.Order, evt *model.OutboxEvent) 
 		ecp := *evt
 		s.outbox[ecp.EventID] = &ecp
 	}
-	_ = s.persist()
+	if err := s.persist(); err != nil {
+		delete(s.orders, cp.OrderID)
+		if cp.IdempotencyKey != "" {
+			delete(s.byIdem, cp.IdempotencyKey)
+		}
+		if evt != nil {
+			delete(s.outbox, evt.EventID)
+		}
+		return model.Order{}, err
+	}
 	return cp, nil
 }
 
@@ -189,7 +203,18 @@ func (s *OrderStore) ClaimPendingOutbox(workerID string) []model.OutboxEvent {
 		}
 	}
 	if len(out) > 0 {
-		_ = s.persist()
+		if err := s.persist(); err != nil {
+			for _, ev := range out {
+				if cur, ok := s.outbox[ev.EventID]; ok {
+					cur.Status = model.OutboxPending
+					cur.ClaimedBy = ""
+					if cur.Attempts > 0 {
+						cur.Attempts--
+					}
+				}
+			}
+			return nil
+		}
 	}
 	return out
 }
@@ -208,10 +233,14 @@ func (s *OrderStore) MarkOutboxSent(eventID string) error {
 	if e.Status == model.OutboxSent {
 		return nil
 	}
+	prevStatus, prevSentAt := e.Status, e.SentAt
 	now := time.Now().UTC()
 	e.Status = model.OutboxSent
 	e.SentAt = &now
-	_ = s.persist()
+	if err := s.persist(); err != nil {
+		e.Status, e.SentAt = prevStatus, prevSentAt
+		return err
+	}
 	return nil
 }
 
@@ -223,9 +252,14 @@ func (s *OrderStore) ReleaseOutboxClaim(eventID string) error {
 		return errors.New("outbox_event_not_found")
 	}
 	if e.Status == model.OutboxInFlight {
+		prevBy := e.ClaimedBy
 		e.Status = model.OutboxPending
 		e.ClaimedBy = ""
-		_ = s.persist()
+		if err := s.persist(); err != nil {
+			e.Status = model.OutboxInFlight
+			e.ClaimedBy = prevBy
+			return err
+		}
 	}
 	return nil
 }

@@ -25,7 +25,7 @@ To guarantee **100% offline clean-room reproducibility** without Docker daemons,
 ## Quick Run
 
 ```bash
-python3 04_verifier/verify.py --workspace 02_initial_workspace                  # Expected: FAIL (7/14)
+python3 04_verifier/verify.py --workspace 02_initial_workspace                  # Expected: FAIL (starter defects + crash)
 python3 04_verifier/verify.py --workspace 03_reference_solutions/solution_a     # Expected: PASS (14/14)
 python3 04_verifier/verify.py --workspace 03_reference_solutions/solution_b     # Expected: PASS (14/14)
 python3 04_verifier/verify.py --workspace 04_verifier/neg_samples/neg_1_oversell_race            # Expected: FAIL (13/14)
